@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>スクショメモ</title>
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  body { margin: 0; background: #f2f2f7; color: #1c1c1e; padding-bottom: 40px; }
+  header { background: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #d1d1d6; position: sticky; top: 0; z-index: 10; }
+  header h1 { font-size: 17px; margin: 0; }
+  .btn { background: #007aff; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn-sub { background: #e5e5ea; color: #007aff; }
+  .btn-danger { background: #ff3b30; color: #fff; }
+  
+  /* 一覧画面 */
+  #list-view { padding: 16px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .card { background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 6px rgba(0,0,0,0.06); cursor: pointer; }
+  .card img { width: 100%; height: 180px; object-fit: cover; display: block; }
+  .card-info { padding: 8px 10px; font-size: 13px; color: #666; }
+
+  /* 詳細・編集画面 */
+  #detail-view { display: none; padding: 16px; }
+  .img-container { position: relative; width: 100%; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.1); background: #000; }
+  .img-container img { width: 100%; display: block; }
+  .pin { position: absolute; width: 28px; height: 28px; background: #ff2d55; color: #fff; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; box-shadow: 0 2px 6px rgba(0,0,0,0.4); cursor: pointer; }
+  .hint { font-size: 13px; color: #666; text-align: center; margin: 10px 0; }
+
+  /* リンク一覧 */
+  .pin-list { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .pin-item { background: #fff; padding: 12px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .pin-item-text { flex: 1; overflow: hidden; }
+  .pin-memo { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+  .pin-url { font-size: 12px; color: #007aff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; text-decoration: none; }
+
+  /* モーダル */
+  .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 20; align-items: center; justify-content: center; padding: 20px; }
+  .modal-content { background: #fff; width: 100%; max-width: 360px; border-radius: 14px; padding: 20px; }
+  .modal-content h2 { font-size: 17px; margin: 0 0 12px; }
+  .modal-content input, .modal-content textarea { width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 15px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+</head>
+<body>
+
+<header>
+  <button id="back-btn" class="btn btn-sub" style="display:none;" onclick="showList()">← 戻る</button>
+  <h1 id="header-title">スクショ一覧</h1>
+  <label class="btn" id="add-btn">＋ 追加<input type="file" accept="image/*" hidden onchange="addImage(event)"></label>
+  <button id="del-img-btn" class="btn btn-danger" style="display:none;" onclick="deleteCurrentImage()">削除</button>
+</header>
+
+<!-- 一覧画面 -->
+<div id="list-view"></div>
+
+<!-- 詳細画面 -->
+<div id="detail-view">
+  <p class="hint">👆 画像をタップするとリンクとメモを追加できます</p>
+  <div class="img-container" id="img-container">
+    <img id="detail-img" src="" onclick="openAddPinModal(event)">
+    <div id="pins-layer"></div>
+  </div>
+  <div class="pin-list" id="pin-list"></div>
+</div>
+
+<!-- ピン追加モーダル -->
+<div class="modal" id="pin-modal">
+  <div class="modal-content">
+    <h2>リンクとメモを追加</h2>
+    <input type="url" id="pin-url" placeholder="https://... (リンクURL)">
+    <textarea id="pin-memo" rows="2" placeholder="備考メモ（例：ここのボタンから購入）"></textarea>
+    <div class="modal-actions">
+      <button class="btn btn-sub" onclick="closeModal()">キャンセル</button>
+      <button class="btn" onclick="savePin()">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  let db;
+  let currentItem = null;
+  let tempCoords = { x: 0, y: 0 };
+
+  // IndexedDB初期化（画像保存用）
+  const req = indexedDB.open('ScreenshotMemoDB', 1);
+  req.onupgradeneeded = e => {
+    e.target.result.createObjectStore('items', { keyPath: 'id' });
+  };
+  req.onsuccess = e => {
+    db = e.target.result;
+    renderList();
+  };
+
+  // 画像追加（軽量化リサイズ付き）
+  function addImage(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxW = 1000;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        
+        const item = { id: Date.now(), image: canvas.toDataURL('image/jpeg', 0.8), pins: [] };
+        const tx = db.transaction('items', 'readwrite');
+        tx.objectStore('items').add(item);
+        tx.oncomplete = () => renderList();
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
+  // 一覧表示
+  function renderList() {
+    const list = document.getElementById('list-view');
+    list.innerHTML = '';
+    const tx = db.transaction('items', 'readonly');
+    tx.objectStore('items').getAll().onsuccess = e => {
+      const items = e.target.result.reverse();
+      items.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `<img src="${item.image}"><div class="card-info">ピン: ${item.pins.length}件</div>`;
+        card.onclick = () => openDetail(item.id);
+        list.appendChild(card);
+      });
+    };
+  }
+
+  // 詳細画面を開く
+  function openDetail(id) {
+    const tx = db.transaction('items', 'readonly');
+    tx.objectStore('items').get(id).onsuccess = e => {
+      currentItem = e.target.result;
+      document.getElementById('list-view').style.display = 'none';
+      document.getElementById('detail-view').style.display = 'block';
+      document.getElementById('back-btn').style.display = 'block';
+      document.getElementById('add-btn').style.display = 'none';
+      document.getElementById('del-img-btn').style.display = 'block';
+      document.getElementById('header-title').textContent = '詳細・編集';
+      document.getElementById('detail-img').src = currentItem.image;
+      renderPins();
+    };
+  }
+
+  function showList() {
+    currentItem = null;
+    document.getElementById('list-view').style.display = 'grid';
+    document.getElementById('detail-view').style.display = 'none';
+    document.getElementById('back-btn').style.display = 'none';
+    document.getElementById('add-btn').style.display = 'block';
+    document.getElementById('del-img-btn').style.display = 'none';
+    document.getElementById('header-title').textContent = 'スクショ一覧';
+    renderList();
+  }
+
+  // ピン描画
+  function renderPins() {
+    const layer = document.getElementById('pins-layer');
+    const list = document.getElementById('pin-list');
+    layer.innerHTML = '';
+    list.innerHTML = '';
+
+    currentItem.pins.forEach((pin, idx) => {
+      // 画像上の丸ピン
+      const el = document.createElement('div');
+      el.className = 'pin';
+      el.style.left = pin.x + '%';
+      el.style.top = pin.y + '%';
+      el.textContent = idx + 1;
+      el.onclick = () => {
+        if (pin.url) window.open(pin.url, '_blank');
+        else alert(pin.memo || 'メモなし');
+      };
+      layer.appendChild(el);
+
+      // 下部のカード一覧
+      const row = document.createElement('div');
+      row.className = 'pin-item';
+      row.innerHTML = `
+        <div class="pin-item-text">
+          <div class="pin-memo">${idx + 1}. ${pin.memo || '(メモなし)'}</div>
+          ${pin.url ? `<a class="pin-url" href="${pin.url}" target="_blank">${pin.url}</a>` : ''}
+        </div>
+        <button class="btn btn-sub" onclick="deletePin(${idx})">削除</button>
+      `;
+      list.appendChild(row);
+    });
+  }
+
+  // 画像タップで座標取得
+  function openAddPinModal(e) {
+    const rect = e.target.getBoundingClientRect();
+    tempCoords.x = ((e.clientX - rect.left) / rect.width * 100).toFixed(1);
+    tempCoords.y = ((e.clientY - rect.top) / rect.height * 100).toFixed(1);
+    document.getElementById('pin-url').value = '';
+    document.getElementById('pin-memo').value = '';
+    document.getElementById('pin-modal').style.display = 'flex';
+  }
+
+  function closeModal() {
+    document.getElementById('pin-modal').style.display = 'none';
+  }
+
+  function savePin() {
+    const url = document.getElementById('pin-url').value.trim();
+    const memo = document.getElementById('pin-memo').value.trim();
+    if (!url && !memo) return closeModal();
+
+    currentItem.pins.push({ x: tempCoords.x, y: tempCoords.y, url, memo });
+    updateItem(() => {
+      closeModal();
+      renderPins();
+    });
+  }
+
+  function deletePin(idx) {
+    currentItem.pins.splice(idx, 1);
+    updateItem(() => renderPins());
+  }
+
+  function deleteCurrentImage() {
+    if (!confirm('この画像を削除しますか？')) return;
+    const tx = db.transaction('items', 'readwrite');
+    tx.objectStore('items').delete(currentItem.id);
+    tx.oncomplete = () => showList();
+  }
+
+  function updateItem(cb) {
+    const tx = db.transaction('items', 'readwrite');
+    tx.objectStore('items').put(currentItem);
+    tx.oncomplete = cb;
+  }
+</script>
+</body>
+</html>
